@@ -1,0 +1,74 @@
+diff --git a/src/pc/gfx/gfx_opengl.c b/src/pc/gfx/gfx_opengl.c
+index ede35b4..15c9201 100644
+--- a/src/pc/gfx/gfx_opengl.c
++++ b/src/pc/gfx/gfx_opengl.c
+@@ -849,6 +849,36 @@ static GLuint sRingVbo = 0;
+ static uint8_t *sRingPtr = NULL;
+ static size_t sRingOffset = 0;
+ 
++// El anillo se divide en segmentos con vallas (fences). Al salir de un segmento se coloca una valla en la
++// cola de la GPU; antes de volver a escribir en un segmento se espera a que su valla se cumpla, es decir,
++// a que la GPU haya terminado de leer los vertices viejos. Asi nunca se pisan datos que aun estan en uso
++// (la memoria coherente solo garantiza visibilidad, no evita sobrescribir lo que la GPU todavia lee).
++#define RING_SEGMENTS 4
++#define RING_SEG_SIZE (RING_SIZE / RING_SEGMENTS)
++static GLsync sRingFence[RING_SEGMENTS] = { NULL };
++static int sRingSeg = 0;
++static unsigned int sRingWaits = 0;
++
++static void gfx_opengl_ring_wait(int seg) {
++    GLsync fence = sRingFence[seg];
++    if (fence == NULL) { return; }
++    // primero solo se consulta (sin esperar); lo normal es que la GPU ya haya terminado
++    GLenum r = glClientWaitSync(fence, 0, 0);
++    if (r == GL_TIMEOUT_EXPIRED) {
++        if (sRingWaits++ == 0) {
++            printf("UPLOAD: la GPU aun usa el segmento del anillo, esperando\n");
++            fflush(stdout);
++        }
++        r = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++        if (r == GL_TIMEOUT_EXPIRED || r == GL_WAIT_FAILED) {
++            printf("UPLOAD: la valla no respondio (se continua sin esperar)\n");
++            fflush(stdout);
++        }
++    }
++    glDeleteSync(fence);
++    sRingFence[seg] = NULL;
++}
++
+ static void gfx_opengl_ring_init(void) {
+     sRingInitTried = true;
+     FILE *f = fopen("/storage/emulated/0/com.maniscat2.sm64coopdx/legacy_upload.txt", "r");
+@@ -884,7 +914,7 @@ static void gfx_opengl_ring_init(void) {
+     sRingPtr = ptr;
+     sRingOffset = 0;
+     if (opengl_prg != NULL) { gfx_opengl_vertex_array_set_attribs(opengl_prg); }
+-    printf("UPLOAD persistente activo (anillo de %d MB)\n", RING_SIZE / (1024 * 1024));
++    printf("UPLOAD persistente activo (anillo de %d MB, %d segmentos con vallas)\n", RING_SIZE / (1024 * 1024), RING_SEGMENTS);
+     fflush(stdout);
+ }
+ 
+@@ -899,7 +929,13 @@ static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_
+     size_t verts = 3 * buf_vbo_num_tris;
+     size_t stride = bytes / verts;
+     size_t off = ((sRingOffset + stride - 1) / stride) * stride;
+-    if (off + bytes > RING_SIZE) { off = 0; }
++    if (off + bytes > (size_t) (sRingSeg + 1) * RING_SEG_SIZE) {
++        // el segmento actual esta lleno: se marca con una valla y se pasa al siguiente (con espera si hace falta)
++        sRingFence[sRingSeg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        sRingSeg = (sRingSeg + 1) % RING_SEGMENTS;
++        gfx_opengl_ring_wait(sRingSeg);
++        off = (((size_t) sRingSeg * RING_SEG_SIZE + stride - 1) / stride) * stride;
++    }
+     memcpy(sRingPtr + off, buf_vbo, bytes);
+     glDrawArrays(GL_TRIANGLES, off / stride, verts);
+     sRingOffset = off + bytes;
+@@ -950,6 +986,8 @@ static void gfx_opengl_init(void) {
+     sRingVbo = 0;
+     sRingPtr = NULL;
+     sRingOffset = 0;
++    sRingSeg = 0;
++    for (int i = 0; i < RING_SEGMENTS; i++) { sRingFence[i] = NULL; }
+ 
+     glGenBuffers(1, &opengl_vbo);
+ 
