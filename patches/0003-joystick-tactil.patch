@@ -1,0 +1,35 @@
+diff --git a/src/pc/controller/controller_touchscreen.c b/src/pc/controller/controller_touchscreen.c
+index 2482b7a..4da2a7c 100644
+--- a/src/pc/controller/controller_touchscreen.c
++++ b/src/pc/controller/controller_touchscreen.c
+@@ -163,6 +163,10 @@ void move_touch_element(struct TouchEvent *event, enum ConfigControlElementIndex
+     config->anchor = anchor;
+ }
+ 
++static s32 touch_clamp(s32 v, s32 lo, s32 hi) {
++    return (v < lo) ? lo : ((v > hi) ? hi : v);
++}
++
+ void touch_down(struct TouchEvent* event) {
+     gGamepadActive = false;
+     struct Position pos;
+@@ -172,14 +176,16 @@ void touch_down(struct TouchEvent* event) {
+             pos = get_pos(&configControlElements[i]);
+             if (pos.y == HIDE_POS) continue;
+             size = configControlElements[i].size * 100;
+-            if (!TRIGGER_DETECT(size)) continue;
++            // la base del joystick se dibuja ~2.5 veces mas grande que su zona tactil original
++            s32 hitSize = (controlElements[i].type == Joystick) ? size * 2.5 : size;
++            if (!TRIGGER_DETECT(hitSize)) continue;
+             switch (controlElements[i].type) {
+                 case Joystick:
+                     controlElements[i].touchID = event->touchID;
+                     gSelectedTouchElement = i;
+                     if (!gInTouchConfig) {
+-                        controlElements[i].joyX = CORRECT_TOUCH_X(event->x) - pos.x;
+-                        controlElements[i].joyY = CORRECT_TOUCH_Y(event->y) - pos.y;
++                        controlElements[i].joyX = touch_clamp(CORRECT_TOUCH_X(event->x) - pos.x, -size / 2, size / 2);
++                        controlElements[i].joyY = touch_clamp(CORRECT_TOUCH_Y(event->y) - pos.y, -size / 2, size / 2);
+                     }
+                     break;
+                 case Mouse:

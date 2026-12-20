@@ -1,0 +1,13 @@
+diff --git a/src/pc/configfile.c b/src/pc/configfile.c
+index 6aea64f..6901b6c 100644
+--- a/src/pc/configfile.c
++++ b/src/pc/configfile.c
+@@ -102,7 +102,7 @@ bool         configShowPing                       = false;
+ enum RefreshRateMode configFramerateMode          = RRM_AUTO;
+ unsigned int configFrameLimit                     = 60;
+ unsigned int configInterpolationMode              = 1;
+-unsigned int configDrawDistance                   = 6;
++unsigned int configDrawDistance                   = 3;
+ // sound settings
+ unsigned int configMasterVolume                   = 80; // 0 - MAX_VOLUME
+ unsigned int configMusicVolume                    = MAX_VOLUME;

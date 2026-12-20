@@ -1,0 +1,45 @@
+diff --git a/platform/app/jni/crash_log.c b/platform/app/jni/crash_log.c
+index dd0b315..e10c241 100644
+--- a/platform/app/jni/crash_log.c
++++ b/platform/app/jni/crash_log.c
+@@ -64,6 +64,32 @@ static void cl_addr(int fd, const char *label, uintptr_t a) {
+     cl_put(fd, b);
+ }
+ 
++static void cl_dump_proc(int fd) {
++    static char buf[4096];
++    const char *files[2] = { "/proc/self/status", "/proc/meminfo" };
++    const char *keys[2] = { "Vm", "Mem" };
++    for (int k = 0; k < 2; k++) {
++        int pf = open(files[k], O_RDONLY);
++        if (pf < 0) continue;
++        ssize_t n = read(pf, buf, sizeof(buf) - 1);
++        close(pf);
++        if (n <= 0) continue;
++        buf[n] = 0;
++        cl_put(fd, k == 0 ? "--- memoria del proceso ---\n" : "--- memoria del sistema ---\n");
++        char *line = buf;
++        while (*line) {
++            char *end = strchr(line, '\n');
++            if (end) *end = 0;
++            if (strncmp(line, keys[k], strlen(keys[k])) == 0 || (k == 0 && strncmp(line, "Threads", 7) == 0)) {
++                cl_put(fd, line);
++                cl_put(fd, "\n");
++            }
++            if (!end) break;
++            line = end + 1;
++        }
++    }
++}
++
+ static void cl_handler(int sig, siginfo_t *si, void *ctx) {
+     char b[300]; char name[32] = {0};
+     int fd = open(CL_DIR "crash_native.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+@@ -72,6 +98,7 @@ static void cl_handler(int sig, siginfo_t *si, void *ctx) {
+     snprintf(b, sizeof b, "SENAL %d code %d fault_addr %08lx pid %d tid %d hilo '%s'\n", sig, si->si_code,
+         (unsigned long) si->si_addr, (int) getpid(), (int) syscall(__NR_gettid), name);
+     cl_put(fd, b);
++    cl_dump_proc(fd);
+ #if defined(__arm__)
+     ucontext_t *uc = (ucontext_t *) ctx;
+     unsigned long *r = &uc->uc_mcontext.arm_r0;

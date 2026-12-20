@@ -1,0 +1,160 @@
+diff --git a/platform/app/src/main/java/org/libsdl/app/SDLActivity.java b/platform/app/src/main/java/org/libsdl/app/SDLActivity.java
+index 6247bbb..4bc5b67 100644
+--- a/platform/app/src/main/java/org/libsdl/app/SDLActivity.java
++++ b/platform/app/src/main/java/org/libsdl/app/SDLActivity.java
+@@ -220,6 +220,17 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
+     // Main components
+     protected static SDLActivity mSingleton;
+     protected static SDLSurface mSurface;
++
++    // Lo llama el codigo nativo (opcion "Escala de renderizado"); la superficie solo se toca desde el hilo de la interfaz.
++    public void setRenderScalePercent(final int percent) {
++        runOnUiThread(new Runnable() {
++            public void run() {
++                if (mSurface != null) {
++                    mSurface.setRenderScalePercent(percent);
++                }
++            }
++        });
++    }
+     protected static DummyEdit mTextEdit;
+     protected static boolean mScreenKeyboardShown;
+     protected static ViewGroup mLayout;
+diff --git a/platform/app/src/main/java/org/libsdl/app/SDLSurface.java b/platform/app/src/main/java/org/libsdl/app/SDLSurface.java
+index 0857e4b..a15274c 100644
+--- a/platform/app/src/main/java/org/libsdl/app/SDLSurface.java
++++ b/platform/app/src/main/java/org/libsdl/app/SDLSurface.java
+@@ -37,6 +37,89 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
+     // Keep track of the surface size to normalize touch events
+     protected float mWidth, mHeight;
+ 
++    // ---- Escala de renderizado (opcion del menu: Pantalla > Escala de renderizado) ----
++    // Con 100% no se toca nada. Con menos, la superficie se dibuja a un tamano fijo mas pequeno y el sistema la estira.
++    private float mScaleStatic = 1.0f;
++    private boolean mFixedActive = false;
++    private int mFullW = 0;
++    private int mFullH = 0;
++
++    // Sin parametros de diseno, la vista se ajusta al contenido y un tamano fijo la ENCOGERIA en vez de estirar la imagen.
++    private void ensureMatchParent() {
++        android.view.ViewGroup.LayoutParams lp = getLayoutParams();
++        if (lp != null && (lp.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT || lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT)) {
++            lp.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
++            lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
++            setLayoutParams(lp);
++        }
++    }
++
++    // Se llama desde el hilo de la interfaz (ver SDLActivity.setRenderScalePercent).
++    public void setRenderScalePercent(int percent) {
++        mScaleStatic = Math.max(30, Math.min(100, percent)) / 100.0f;
++        applyScale(mScaleStatic);
++    }
++
++    private void applyScale(float s) {
++        if (!mFixedActive && getWidth() > 0 && getHeight() > 0) {
++            mFullW = getWidth();
++            mFullH = getHeight();
++        }
++        int w = (mFullW > 0) ? mFullW : getWidth();
++        int h = (mFullH > 0) ? mFullH : getHeight();
++        if (w <= 0 || h <= 0) {
++            return;
++        }
++        if (s >= 0.999f) {
++            if (mFixedActive) {
++                mFixedActive = false;
++                getHolder().setSizeFromLayout();
++            }
++        } else {
++            int tw = Math.max(1, Math.round(w * s));
++            int th = Math.max(1, Math.round(h * s));
++            ensureMatchParent();
++            mFixedActive = true;
++            getHolder().setFixedSize(tw, th);
++        }
++    }
++
++    // Devuelve true si este surfaceChanged solo reflejaba un tamano que se va a corregir.
++    private boolean handleRenderScale(SurfaceHolder holder, int width, int height) {
++        if (mScaleStatic >= 0.999f) {
++            return false;
++        }
++        int vw = getWidth();
++        int vh = getHeight();
++        if (vw <= 0 || vh <= 0) {
++            return false;
++        }
++        if (!mFixedActive) {
++            mFullW = vw;
++            mFullH = vh;
++        }
++        int tw = Math.max(1, Math.round(mFullW * mScaleStatic));
++        int th = Math.max(1, Math.round(mFullH * mScaleStatic));
++        if (width != tw || height != th) {
++            ensureMatchParent();
++            mFixedActive = true;
++            holder.setFixedSize(tw, th);
++            return true;
++        }
++        return false;
++    }
++
++    // Los toques llegan en pixeles de la vista; con tamano fijo activo se normalizan con el tamano real de la vista.
++    private float touchW() {
++        int w = getWidth();
++        return (mFixedActive && w > 0) ? (float) w : mWidth;
++    }
++
++    private float touchH() {
++        int h = getHeight();
++        return (mFixedActive && h > 0) ? (float) h : mHeight;
++    }
++
+     // Is SurfaceView ready for rendering
+     public boolean mIsSurfaceReady;
+ 
+@@ -110,6 +193,10 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
+             return;
+         }
+ 
++        if (handleRenderScale(holder, width, height)) {
++            return;
++        }
++
+         mWidth = width;
+         mHeight = height;
+         int nDeviceWidth = width;
+@@ -239,8 +326,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
+                 case MotionEvent.ACTION_MOVE:
+                     for (i = 0; i < pointerCount; i++) {
+                         pointerFingerId = event.getPointerId(i);
+-                        x = event.getX(i) / mWidth;
+-                        y = event.getY(i) / mHeight;
++                        x = event.getX(i) / touchW();
++                        y = event.getY(i) / touchH();
+                         p = event.getPressure(i);
+                         if (p > 1.0f) {
+                             // may be larger than 1.0f on some devices
+@@ -264,8 +351,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
+                     }
+ 
+                     pointerFingerId = event.getPointerId(i);
+-                    x = event.getX(i) / mWidth;
+-                    y = event.getY(i) / mHeight;
++                    x = event.getX(i) / touchW();
++                    y = event.getY(i) / touchH();
+                     p = event.getPressure(i);
+                     if (p > 1.0f) {
+                         // may be larger than 1.0f on some devices
+@@ -278,8 +365,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
+                 case MotionEvent.ACTION_CANCEL:
+                     for (i = 0; i < pointerCount; i++) {
+                         pointerFingerId = event.getPointerId(i);
+-                        x = event.getX(i) / mWidth;
+-                        y = event.getY(i) / mHeight;
++                        x = event.getX(i) / touchW();
++                        y = event.getY(i) / touchH();
+                         p = event.getPressure(i);
+                         if (p > 1.0f) {
+                             // may be larger than 1.0f on some devices
