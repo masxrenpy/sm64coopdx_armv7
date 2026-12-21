@@ -164,26 +164,24 @@ jobs:
       - name: Aplicar parches del port de 32 bits (carpeta patches/)
         run: bash patches/aplicar.sh
 
-      - name: Identidad de la app (paquete, nombre y rutas)
+      - name: Identidad de la app (paquete y nombre)
         run: |
           set -e
           # Los parches estan escritos con el identificador por defecto (com.maniscat2.sm64coopdx).
-          # Aqui se cambia por el de este workflow (APP_ID / APP_NAME).
+          # Aqui se cambia por el de este workflow (APP_ID / APP_NAME). Las carpetas de datos y de registros ya no
+          # llevan el nombre escrito a mano: se calculan al ejecutar la app.
           sed -i "s|applicationId \"com.maniscat2.sm64coopdx\"|applicationId \"$APP_ID\"|" platform/app/build.gradle
           sed -i "s|ANDROID_APPNAME \"com.maniscat2.sm64coopdx\"|ANDROID_APPNAME \"$APP_ID\"|" src/pc/platform.h
           sed -i "s|<string name=\"app_name\">[^<]*</string>|<string name=\"app_name\">$APP_NAME</string>|" platform/app/src/main/res/values/strings.xml
-          # carpeta de datos del juego (crash_native.txt, game_log.txt, legacy_upload.txt)
-          sed -i "s|/storage/emulated/0/com.maniscat2.sm64coopdx/|/storage/emulated/0/$APP_ID/|" platform/app/jni/crash_log.c platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java src/pc/gfx/gfx_opengl.c
           grep -n "applicationId" platform/app/build.gradle
           grep -n "ANDROID_APPNAME" src/pc/platform.h
           grep -n "app_name" platform/app/src/main/res/values/strings.xml
-          grep -n "storage/emulated" platform/app/jni/crash_log.c platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java src/pc/gfx/gfx_opengl.c
-          # comprobacion: no debe quedar ninguna ruta con el identificador por defecto
-          if grep -n "emulated/0/com.maniscat2.sm64coopdx/" platform/app/jni/crash_log.c platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java src/pc/gfx/gfx_opengl.c; then
-            echo "Quedaron rutas sin cambiar"; exit 1
+          # comprobacion: no debe quedar ninguna ruta fija con el identificador por defecto
+          if grep -rn "emulated/0/com.maniscat2" platform/app/jni platform/app/src/main/java/com src; then
+            echo "Quedaron rutas fijas con el identificador por defecto"; exit 1
           fi
           grep -q "applicationId \"$APP_ID\"" platform/app/build.gradle
-
+          grep -q "ANDROID_APPNAME \"$APP_ID\"" src/pc/platform.h
 
       - name: Make del host (genera archivos del juego)
         run: |
