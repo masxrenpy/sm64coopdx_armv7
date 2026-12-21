@@ -1,0 +1,223 @@
+diff --git a/platform/app/jni/crash_log.c b/platform/app/jni/crash_log.c
+index e10c241..df5057c 100644
+--- a/platform/app/jni/crash_log.c
++++ b/platform/app/jni/crash_log.c
+@@ -11,8 +11,16 @@
+ #include <ucontext.h>
+ #include <sys/prctl.h>
+ #include <sys/syscall.h>
++#include <sys/stat.h>
+ 
+-#define CL_DIR "/storage/emulated/0/com.maniscat2.sm64coopdx/"
++// Carpeta de los registros (game_log.txt y crash_native.txt). Se decide al cargar la biblioteca, antes de que
++// existan Java o SDL, y sin rutas fijas: el nombre del paquete se lee de /proc/self/cmdline y se prueba, en orden:
++//   1) /sdcard/<paquete>/                    carpeta publica del juego (solo si ya existe y hay permiso de escritura)
++//   2) /sdcard/Android/data/<paquete>/files/ carpeta propia de la app (no necesita permisos)
++//   3) /sdcard/                              ultimo recurso
++// "/sdcard" apunta siempre al almacenamiento del usuario actual (tambien con varios usuarios o perfil de trabajo).
++static char sClPkg[160] = "";
++static char sClCrashPath[360] = "";
+ 
+ typedef struct { uintptr_t lo, hi; } ClRange;
+ static ClRange sExec[768];
+@@ -20,6 +28,47 @@ static int sExecCount = 0;
+ static char sMaps[300000];
+ static struct sigaction sOld[40];
+ 
++static void cl_read_package(void) {
++    int fd = open("/proc/self/cmdline", O_RDONLY);
++    if (fd < 0) return;
++    ssize_t r = read(fd, sClPkg, sizeof(sClPkg) - 1);
++    close(fd);
++    if (r <= 0) { sClPkg[0] = 0; return; }
++    sClPkg[r] = 0; // los argumentos van separados por '\0': solo cuenta el primero (el nombre del proceso)
++    for (const char *c = sClPkg; *c; c++) {
++        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_')) {
++            sClPkg[0] = 0; // no es un nombre de paquete (por ejemplo un proceso secundario "paquete:servicio")
++            return;
++        }
++    }
++}
++
++// Abre (crea/vacia) el archivo de registro en la primera carpeta que se pueda escribir. Devuelve el descriptor o -1.
++static int cl_open_log(const char *name, char *chosen, size_t chosenSize) {
++    char dirs[3][320]; int n = 0;
++    if (sClPkg[0]) {
++        snprintf(dirs[n++], sizeof(dirs[0]), "/sdcard/%s/", sClPkg);
++        snprintf(dirs[n++], sizeof(dirs[0]), "/sdcard/Android/data/%s/files/", sClPkg);
++    }
++    snprintf(dirs[n++], sizeof(dirs[0]), "/sdcard/");
++    for (int i = 0; i < n; i++) {
++        if (sClPkg[0] && i == 1) {
++            // la carpeta propia puede no existir todavia en el primer arranque
++            char d[320];
++            snprintf(d, sizeof d, "/sdcard/Android/data/%s", sClPkg); mkdir(d, 0770);
++            snprintf(d, sizeof d, "/sdcard/Android/data/%s/files", sClPkg); mkdir(d, 0770);
++        }
++        char path[400];
++        snprintf(path, sizeof path, "%s%s", dirs[i], name);
++        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++        if (fd >= 0) {
++            if (chosen) { snprintf(chosen, chosenSize, "%s", path); }
++            return fd;
++        }
++    }
++    return -1;
++}
++
+ static void cl_put(int fd, const char *s) { if (fd >= 0) { (void) !write(fd, s, strlen(s)); } }
+ 
+ static int cl_is_exec(uintptr_t a) {
+@@ -92,8 +141,9 @@ static void cl_dump_proc(int fd) {
+ 
+ static void cl_handler(int sig, siginfo_t *si, void *ctx) {
+     char b[300]; char name[32] = {0};
+-    int fd = open(CL_DIR "crash_native.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+-    if (fd < 0) fd = open("/sdcard/crash_native.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    int fd = -1;
++    if (sClCrashPath[0]) { fd = open(sClCrashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644); }
++    if (fd < 0) { fd = cl_open_log("crash_native.txt", NULL, 0); }
+     prctl(PR_GET_NAME, (unsigned long) name, 0, 0, 0);
+     snprintf(b, sizeof b, "SENAL %d code %d fault_addr %08lx pid %d tid %d hilo '%s'\n", sig, si->si_code,
+         (unsigned long) si->si_addr, (int) getpid(), (int) syscall(__NR_gettid), name);
+@@ -125,8 +175,14 @@ static void cl_handler(int sig, siginfo_t *si, void *ctx) {
+ }
+ 
+ __attribute__((constructor)) static void cl_init(void) {
+-    int lf = open(CL_DIR "game_log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    cl_read_package();
++    char logPath[360] = "";
++    int lf = cl_open_log("game_log.txt", logPath, sizeof logPath);
+     if (lf >= 0) {
++        // crash_native.txt va en la misma carpeta que game_log.txt
++        snprintf(sClCrashPath, sizeof sClCrashPath, "%s", logPath);
++        char *slash = strrchr(sClCrashPath, '/');
++        if (slash) { snprintf(slash + 1, sizeof sClCrashPath - (size_t) (slash + 1 - sClCrashPath), "crash_native.txt"); }
+         dup2(lf, 1); dup2(lf, 2); close(lf);
+         setvbuf(stdout, NULL, _IOLBF, 0);
+         setvbuf(stderr, NULL, _IONBF, 0);
+diff --git a/platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java b/platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java
+index 7a1b428..c4dd159 100644
+--- a/platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java
++++ b/platform/app/src/main/java/com/maniscat2/sm64coopdx/sm64coopdxActivity.java
+@@ -1,14 +1,24 @@
+ package com.maniscat2.sm64coopdx;
+ 
+ import android.os.Bundle;
++import android.os.Environment;
+ import org.libsdl.app.SDLActivity;
++import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.PrintWriter;
+ import java.io.StringWriter;
+ 
+ public class sm64coopdxActivity extends SDLActivity
+ {
+-    private static final String DIR = "/storage/emulated/0/com.maniscat2.sm64coopdx/";
++    // Carpetas donde guardar crash_java.txt, sin rutas fijas y en este orden:
++    // la carpeta publica del juego (solo si ya existe), la carpeta propia de la app (no necesita permisos) y la interna.
++    private File[] crashDirs() {
++        return new File[] {
++            new File(Environment.getExternalStorageDirectory(), getPackageName()),
++            getExternalFilesDir(null),
++            getFilesDir()
++        };
++    }
+ 
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+@@ -18,9 +28,16 @@ public class sm64coopdxActivity extends SDLActivity
+                 try {
+                     StringWriter sw = new StringWriter();
+                     e.printStackTrace(new PrintWriter(sw));
+-                    FileOutputStream o = new FileOutputStream(DIR + "crash_java.txt");
+-                    o.write(sw.toString().getBytes());
+-                    o.close();
++                    byte[] data = sw.toString().getBytes();
++                    for (File dir : crashDirs()) {
++                        if (dir == null || !dir.isDirectory()) continue;
++                        try {
++                            FileOutputStream o = new FileOutputStream(new File(dir, "crash_java.txt"));
++                            o.write(data);
++                            o.close();
++                            break;
++                        } catch (Throwable ignored) { }
++                    }
+                 } catch (Throwable ignored) { }
+                 if (prev != null) prev.uncaughtException(t, e);
+             }
+diff --git a/src/pc/gfx/gfx_opengl.c b/src/pc/gfx/gfx_opengl.c
+index 15c9201..da813c8 100644
+--- a/src/pc/gfx/gfx_opengl.c
++++ b/src/pc/gfx/gfx_opengl.c
+@@ -881,7 +881,13 @@ static void gfx_opengl_ring_wait(int seg) {
+ 
+ static void gfx_opengl_ring_init(void) {
+     sRingInitTried = true;
+-    FILE *f = fopen("/storage/emulated/0/com.maniscat2.sm64coopdx/legacy_upload.txt", "r");
++#ifdef TARGET_ANDROID
++    char flag[SYS_MAX_PATH + 32];
++    snprintf(flag, sizeof(flag), "%s/legacy_upload.txt", get_gamedir()); // la misma carpeta que usa el juego
++    FILE *f = fopen(flag, "r");
++#else
++    FILE *f = fopen("legacy_upload.txt", "r");
++#endif
+     if (f != NULL) {
+         fclose(f);
+         printf("UPLOAD clasico (forzado por legacy_upload.txt)\n");
+diff --git a/src/pc/pc_main.c b/src/pc/pc_main.c
+index 96f1065..26ce598 100644
+--- a/src/pc/pc_main.c
++++ b/src/pc/pc_main.c
+@@ -521,6 +521,8 @@ int main(int argc, char *argv[]) {
+ #ifdef TARGET_ANDROID
+     char gamedir[SYS_MAX_PATH] = { 0 };
+     const char *basedir = get_gamedir();
++    printf("DATOS carpeta del juego: %s\n", basedir); // para saber donde estan los archivos al reportar un problema
++    fflush(stdout);
+     snprintf(gamedir, SYS_MAX_PATH, "%s/%s", basedir, ".nomedia"); // the `.nomedia` folder prevents media from beind detected in apps like the gallery
+     if (stat(gamedir, NULL) == -1) {
+         mkdir(gamedir, 0770);
+diff --git a/src/pc/platform.c b/src/pc/platform.c
+index 40c10d9..93fb703 100644
+--- a/src/pc/platform.c
++++ b/src/pc/platform.c
+@@ -303,21 +303,28 @@ static void sys_fatal_impl(const char *msg) {
+ 
+ #ifdef __ANDROID__
+ const char *get_gamedir(void) {
+-    SDL_bool privileged_write = SDL_FALSE, privileged_manage = SDL_FALSE;
+-    static char gamedir_unprivileged[SYS_MAX_PATH] = { 0 }, gamedir_privileged[SYS_MAX_PATH] = { 0 };
++    // El resultado se guarda: antes cada llamada volvia a pedir el permiso (y si se rechazaba, abria los
++    // ajustes de Android varias veces seguidas). Ahora se pregunta una sola vez por arranque.
++    static char gamedir[SYS_MAX_PATH] = { 0 };
++    if (gamedir[0] != '\0') { return gamedir; }
++
+     const char *basedir_unprivileged = SDL_AndroidGetExternalStoragePath();
+     const char *basedir_privileged = SDL_AndroidGetTopExternalStoragePath();
+ 
+-    snprintf(gamedir_unprivileged, sizeof(gamedir_unprivileged), 
+-             "%s", basedir_unprivileged);
+-    snprintf(gamedir_privileged, sizeof(gamedir_privileged), 
+-             "%s/%s", basedir_privileged, ANDROID_APPNAME);
+-
+     //Android 10 and below
+-    privileged_write = SDL_AndroidRequestPermission("android.permission.WRITE_EXTERNAL_STORAGE");
++    SDL_bool privileged_write = SDL_AndroidRequestPermission("android.permission.WRITE_EXTERNAL_STORAGE");
+     //Android 11 and up
+-    privileged_manage = SDL_AndroidRequestPermission("android.permission.MANAGE_EXTERNAL_STORAGE");
+-    return (privileged_write || privileged_manage) ? gamedir_privileged : gamedir_unprivileged;
++    SDL_bool privileged_manage = SDL_AndroidRequestPermission("android.permission.MANAGE_EXTERNAL_STORAGE");
++
++    if ((privileged_write || privileged_manage) && basedir_privileged != NULL) {
++        // con permiso: carpeta publica del juego (facil de abrir desde el gestor de archivos)
++        snprintf(gamedir, sizeof(gamedir), "%s/%s", basedir_privileged, ANDROID_APPNAME);
++    } else {
++        // sin permiso: carpeta propia de la app (Android/data/<paquete>/files), que no necesita permisos
++        if (basedir_unprivileged == NULL) { basedir_unprivileged = SDL_AndroidGetInternalStoragePath(); }
++        snprintf(gamedir, sizeof(gamedir), "%s", basedir_unprivileged != NULL ? basedir_unprivileged : ".");
++    }
++    return gamedir;
+ }
+ 
+ static bool sFilePickerActive = false;
