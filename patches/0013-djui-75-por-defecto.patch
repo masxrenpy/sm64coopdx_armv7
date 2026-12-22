@@ -1,0 +1,13 @@
+diff --git a/src/pc/configfile.c b/src/pc/configfile.c
+index f1515da..cd36670 100644
+--- a/src/pc/configfile.c
++++ b/src/pc/configfile.c
+@@ -280,7 +280,7 @@ bool         configDjuiThemeCenter                = true;
+ bool         configDjuiThemeGradients             = true;
+ unsigned int configDjuiThemeFont                  = FONT_NORMAL;
+ #ifdef __ANDROID__
+-unsigned int configDjuiScale                      = 3;
++unsigned int configDjuiScale                      = 2; // x0.75 por defecto en Android (con x1.0 algunas opciones no caben en pantalla)
+ #else
+ unsigned int configDjuiScale                      = 0;
+ #endif
