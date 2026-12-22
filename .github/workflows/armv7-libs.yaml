@@ -39,7 +39,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           cmake --build jbuild -j$(nproc)
           find jbuild -name '*.a'
-          git clone --depth 1 https://github.com/coop-deluxe/coopnet.git
+          git clone https://github.com/coop-deluxe/coopnet.git
+          git -C coopnet checkout -q 9d9b3dd
           cd coopnet
           make lib CXX="$TC/armv7a-linux-androideabi24-clang++" \
             CXXFLAGS="-Wno-unused-function -std=c++11 -fPIC -DJUICE_STATIC -O2" \

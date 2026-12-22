@@ -74,7 +74,8 @@ jobs:
             -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-24 -DBUILD_SHARED_LIBS=OFF \
             -DNO_TESTS=ON -DNO_SERVER=ON -DCMAKE_BUILD_TYPE=Release > /dev/null
           cmake --build jbuild -j$(nproc) > /dev/null
-          git clone -q --depth 1 https://github.com/coop-deluxe/coopnet.git
+          git clone -q https://github.com/coop-deluxe/coopnet.git
+          git -C coopnet checkout -q 9d9b3dd
           python3 - << 'PYEOF'
           import pathlib
           h = pathlib.Path('coopnet/common/mpacket.hpp'); t = h.read_text()
