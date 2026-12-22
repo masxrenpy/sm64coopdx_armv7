@@ -52,22 +52,81 @@ index 4bc5b67..12e3a1f 100644
              } else {
                  nativeFilePickerCancelled();
              }
+diff --git a/src/pc/gfx/gfx_sdl.c b/src/pc/gfx/gfx_sdl.c
+index 44e2cac..bbc62af 100644
+--- a/src/pc/gfx/gfx_sdl.c
++++ b/src/pc/gfx/gfx_sdl.c
+@@ -260,8 +260,17 @@ static void gfx_sdl_ondropfile(char* path) {
+ #endif
+ }
+ 
++// Marca de "tocaron la pantalla": la usa la pantalla de seleccion de ROM para reabrir el selector de archivos.
++static volatile bool sScreenTouched = false;
++bool gfx_sdl_screen_touched(void) {
++    bool t = sScreenTouched;
++    sScreenTouched = false;
++    return t;
++}
++
+ #ifdef TOUCH_CONTROLS
+ static void gfx_sdl_fingerdown(SDL_TouchFingerEvent sdl_event) {
++    sScreenTouched = true;
+     struct TouchEvent event;
+     event.x = sdl_event.x;
+     event.y = sdl_event.y;
 diff --git a/src/pc/loading.c b/src/pc/loading.c
-index 723d1a7..21108ac 100644
+index 723d1a7..37c6693 100644
 --- a/src/pc/loading.c
 +++ b/src/pc/loading.c
-@@ -198,7 +198,8 @@ void render_rom_setup_screen(void) {
+@@ -9,6 +9,8 @@
+ #include "pc/utils/misc.h"
+ #include "pc/cliopts.h"
+ #include "rom_checker.h"
++#include "fs/fs.h"
++#include "platform.h"
+ 
+ extern ALIGNED8 u8 texture_coopdx_logo[];
+ 
+@@ -184,13 +186,21 @@ void render_loading_screen(void) {
+     assert(err == 0);
+ }
+ 
++#ifdef TARGET_ANDROID
++extern bool gfx_sdl_screen_touched(void);
++#endif
++
+ void render_rom_setup_screen(void) {
+     if (!sLoading) { init_loading_screen(); }
+ 
+ #ifdef TARGET_ANDROID
+-    loading_screen_set_segment_text("No rom detected, select Super Mario 64 (U) [!].z64 in the file picker");
++    // La ROM se puede copiar a mano a la carpeta del juego (se detecta sola, sin cerrar la app) o elegir con el selector.
++    // El selector se abre una vez al inicio y despues solo al tocar la pantalla.
++    char msg[256];
++    snprintf(msg, sizeof(msg), "No rom! Copy Super Mario 64 (U) [!] to:\n%s\nAuto-detected. Tap the screen = file picker", fs_get_write_path(""));
++    loading_screen_set_segment_text(msg);
+     open_file_picker();
+-    u32 reopenDelay = 0;
++    u32 scanDelay = 0;
+ #else
+     loading_screen_set_segment_text("No rom detected, drag & drop Super Mario 64 (U) [!].z64 on to this screen");
+ #endif
+@@ -198,9 +208,10 @@ void render_rom_setup_screen(void) {
      while (!gRomIsValid) {
          gWindowApi->main_loop(loading_screen_produce_one_frame);
  #ifdef TARGET_ANDROID
 -        if (!is_file_picker_open() && ++reopenDelay > 90) {
-+        // ~5 s (antes ~1,5 s) para poder leer el aviso antes de que el selector vuelva a abrirse y lo tape
-+        if (!is_file_picker_open() && ++reopenDelay > 300) {
-             open_file_picker();
-             reopenDelay = 0;
+-            open_file_picker();
+-            reopenDelay = 0;
++        if (gfx_sdl_screen_touched() && !is_file_picker_open()) { open_file_picker(); }
++        if (!is_file_picker_open() && ++scanDelay > 60) { // ~1 s
++            scanDelay = 0;
++            rom_rescan_game_folder();
          }
+ #endif
+     }
 diff --git a/src/pc/rom_checker.cpp b/src/pc/rom_checker.cpp
-index ff89700..0d1c49e 100644
+index ff89700..ae3698a 100644
 --- a/src/pc/rom_checker.cpp
 +++ b/src/pc/rom_checker.cpp
 @@ -1,8 +1,12 @@
@@ -93,7 +152,7 @@ index ff89700..0d1c49e 100644
  #include "mods/mods.h"
  #include "loading.h"
  #include "fs/fs.h"
-@@ -48,34 +53,110 @@ inline static void rename_tmp_folder() {
+@@ -48,42 +53,138 @@ inline static void rename_tmp_folder() {
      }
  }
  
@@ -213,10 +272,53 @@ index ff89700..0d1c49e 100644
 +                    "MD5 incorrecto en '" + romPath + "': " + md5hex + " (se espera 20b854b239203baf6c961b850a4a51a2)");
  }
  
- inline static bool scan_path_for_rom(const char *dir) {
-@@ -100,14 +181,15 @@ bool main_rom_handler(void) {
+-inline static bool scan_path_for_rom(const char *dir) {
+-    for (const auto &entry: std::filesystem::directory_iterator(dir)) {
+-        std::string path = entry.path().generic_string();
+-        if (path_ends_with(path.c_str(), ".z64")) {
+-            if (is_rom_valid(path)) { return true; }
+-        }
++// Pone el motivo del ultimo rechazo debajo del texto principal de la pantalla de carga (reemplaza el aviso anterior).
++static void rom_show_warning(const char *why) {
++    char *mark = strstr(gCurrLoadingSegment.str, "\n\\#ffc000\\");
++    if (mark) { *mark = '\0'; }
++    size_t len = strlen(gCurrLoadingSegment.str);
++    snprintf(gCurrLoadingSegment.str + len, sizeof(gCurrLoadingSegment.str) - len, "\n\\#ffc000\\%s", why);
++}
++
++// Archivos de la carpeta que ya se comprobaron y no eran la ROM (ruta + tamano + fecha): no se vuelven a leer en cada repaso.
++static std::string sScanRejected;
++
++inline static bool scan_path_for_rom(const char *dir, bool quiet = false) {
++    std::error_code ec;
++    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
++        std::string path = it->path().generic_string();
++        if (!(path_ends_with(path.c_str(), ".z64") || path_ends_with(path.c_str(), ".v64") || path_ends_with(path.c_str(), ".n64"))) { continue; }
++        std::error_code e2;
++        auto size = fs::file_size(it->path(), e2);
++        if (e2 || size != ROM_SIZE) { continue; }
++        auto mt = fs::last_write_time(it->path(), e2).time_since_epoch().count();
++        std::string key = path + "|" + std::to_string((unsigned long long)size) + "|" + std::to_string((long long)mt);
++        if (quiet && key == sScanRejected) { continue; }
++        std::string why;
++        if (is_rom_valid(path, &why)) { return true; }
++        sScanRejected = key;
++        if (quiet) { rom_show_warning(why.c_str()); }
+     }
+     return false;
+ }
+@@ -99,15 +200,19 @@ bool main_rom_handler(void) {
+     return gRomIsValid;
  }
  
++// Repasa la carpeta del juego (lo llama la pantalla de seleccion de ROM cada ~1 s en Android).
++// Permite copiar la ROM a mano con el explorador de archivos sin cerrar la app.
++bool rom_rescan_game_folder(void) {
++    if (gRomIsValid) { return true; }
++    scan_path_for_rom(fs_get_write_path(""), true);
++    return gRomIsValid;
++}
++
  void rom_on_drop_file(const char *path) {
 -    static bool hasDroppedInvalidFile = false;
 -    if (strlen(path) > 0 && !is_rom_valid(path) && !hasDroppedInvalidFile) {
@@ -231,11 +333,16 @@ index ff89700..0d1c49e 100644
 +    std::string why;
 +    if (is_rom_valid(path, &why)) { return; }
 +
-+    // Muestra el motivo del ULTIMO intento (antes solo se avisaba la primera vez y no se decia por que):
-+    // se conserva la primera linea del texto y se reemplaza el aviso anterior.
-+    char *nl = strchr(gCurrLoadingSegment.str, '\n');
-+    if (nl) { *nl = '\0'; }
-+    size_t len = strlen(gCurrLoadingSegment.str);
-+    snprintf(gCurrLoadingSegment.str + len, sizeof(gCurrLoadingSegment.str) - len, "\n\\#ffc000\\%s", why.c_str());
++    rom_show_warning(why.c_str());
  }
  }
+diff --git a/src/pc/rom_checker.h b/src/pc/rom_checker.h
+index 1234526..3922ebb 100644
+--- a/src/pc/rom_checker.h
++++ b/src/pc/rom_checker.h
+@@ -6,4 +6,5 @@ extern char gRomFilename[];
+ void legacy_folder_handler(void);
+ 
+ bool main_rom_handler(void);
++bool rom_rescan_game_folder(void);
+ void rom_on_drop_file(const char *path);
