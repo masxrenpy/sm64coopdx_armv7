@@ -1,0 +1,214 @@
+diff --git a/src/pc/android_adaptive_quality.c b/src/pc/android_adaptive_quality.c
+new file mode 100644
+index 0000000..0e29dff
+--- /dev/null
++++ b/src/pc/android_adaptive_quality.c
+@@ -0,0 +1,82 @@
++#include "android_adaptive_quality.h"
++#include "android_render_scale.h"
++#include <stdio.h>
++
++#define AQ_NSTEPS          4
++#define AQ_WINDOW_TICKS    90   // ~3 s: ventana de medicion
++#define AQ_LATE_DOWN       27   // 30% de ticks tardios en la ventana => bajar
++#define AQ_LATE_CLEAN      2    // como mucho 2 tardios => ventana "limpia"
++#define AQ_CLEAN_UP_MIN    7    // ~21 s limpios seguidos => subir (se duplica si la subida falla)
++#define AQ_CLEAN_UP_MAX    40   // ~2 min
++#define AQ_SETTLE_TICKS    60   // ~2 s de pausa tras cada cambio (el cambio de superficie provoca un tiron)
++#define AQ_FAIL_TICKS      300  // si tras subir hay que volver a bajar antes de ~10 s, la subida "fallo"
++
++static const int sSteps[AQ_NSTEPS] = { 100, 85, 75, 60 };
++
++static int sStep = 0;
++static int sTicks = 0;
++static int sLate = 0;
++static int sCleanWindows = 0;
++static int sCleanNeeded = AQ_CLEAN_UP_MIN;
++static int sSettle = 150;          // ~5 s al empezar: la carga y el primer arranque no cuentan
++static int sSinceUp = 1 << 30;
++
++int android_adaptive_percent(void) {
++    return sSteps[sStep];
++}
++
++void android_adaptive_reset(void) {
++    sStep = 0;
++    sTicks = 0;
++    sLate = 0;
++    sCleanWindows = 0;
++    sCleanNeeded = AQ_CLEAN_UP_MIN;
++    sSettle = 150;
++    sSinceUp = 1 << 30;
++}
++
++static void aq_change(int newStep, const char *why) {
++    printf("CALIDAD adaptativa: %d%% -> %d%% (%s)\n", sSteps[sStep], sSteps[newStep], why);
++    fflush(stdout);
++    sStep = newStep;
++    sTicks = 0;
++    sLate = 0;
++    sCleanWindows = 0;
++    sSettle = AQ_SETTLE_TICKS;
++    android_render_scale_apply();
++}
++
++void android_adaptive_tick(double lateness, double frameTime) {
++    if (sSinceUp < (1 << 30)) { sSinceUp++; }
++    if (sSettle > 0) { sSettle--; return; }
++    if (lateness > 1.0) { return; } // volvio de segundo plano o pausa larga: no es una medida valida
++
++    sTicks++;
++    if (lateness > 0.25 * frameTime) { sLate++; }
++    if (sTicks < AQ_WINDOW_TICKS) { return; }
++
++    int late = sLate;
++    sTicks = 0;
++    sLate = 0;
++
++    if (late >= AQ_LATE_DOWN) {
++        if (sStep < AQ_NSTEPS - 1) {
++            if (sSinceUp < AQ_FAIL_TICKS && sCleanNeeded < AQ_CLEAN_UP_MAX) {
++                sCleanNeeded *= 2;
++                if (sCleanNeeded > AQ_CLEAN_UP_MAX) { sCleanNeeded = AQ_CLEAN_UP_MAX; }
++            }
++            aq_change(sStep + 1, "ticks tardios");
++        }
++        sCleanWindows = 0;
++        return;
++    }
++
++    if (late <= AQ_LATE_CLEAN) {
++        if (++sCleanWindows >= sCleanNeeded && sStep > 0) {
++            aq_change(sStep - 1, "margen suficiente");
++            sSinceUp = 0;
++        }
++    } else {
++        sCleanWindows = 0;
++    }
++}
+diff --git a/src/pc/android_adaptive_quality.h b/src/pc/android_adaptive_quality.h
+new file mode 100644
+index 0000000..7ccc223
+--- /dev/null
++++ b/src/pc/android_adaptive_quality.h
+@@ -0,0 +1,17 @@
++#ifndef ANDROID_ADAPTIVE_QUALITY_H
++#define ANDROID_ADAPTIVE_QUALITY_H
++
++// Calidad adaptativa (opcion "Escala de renderizado" = Auto): baja la resolucion cuando el juego no llega a tiempo
++// y la sube con cuidado cuando hay margen. Solo hace algo en Android.
++
++// Llamar una vez por tick del juego (30 por segundo). "lateness" = segundos que el tick se paso de su tiempo,
++// "frameTime" = duracion de un tick en segundos. Si la escala cambia, vuelve a aplicarla sola.
++void android_adaptive_tick(double lateness, double frameTime);
++
++// Escala actual en porcentaje (100, 85, 75 o 60).
++int android_adaptive_percent(void);
++
++// Vuelve a empezar desde 100% (al elegir Auto en el menu).
++void android_adaptive_reset(void);
++
++#endif
+diff --git a/src/pc/android_render_scale.c b/src/pc/android_render_scale.c
+index 7b60e93..c5d88fb 100644
+--- a/src/pc/android_render_scale.c
++++ b/src/pc/android_render_scale.c
+@@ -1,5 +1,6 @@
+ #include "android_render_scale.h"
+ #include "pc/configfile.h"
++#include "android_adaptive_quality.h"
+ 
+ unsigned int configRenderScale = 0;
+ 
+@@ -7,7 +8,7 @@ unsigned int configRenderScale = 0;
+ #include <jni.h>
+ #include <SDL2/SDL.h>
+ 
+-static const int sRenderScalePercents[3] = { 100, 75, 60 };
++static const int sRenderScalePercents[3] = { 100, 75, 60 }; // el indice 3 ("Auto") lo decide android_adaptive_quality
+ 
+ void android_render_scale_apply(void) {
+     JNIEnv *env = (JNIEnv *) SDL_AndroidGetJNIEnv();
+@@ -15,11 +16,12 @@ void android_render_scale_apply(void) {
+     if (env == NULL || activity == NULL) {
+         return;
+     }
+-    unsigned int index = (configRenderScale > 2) ? 0 : configRenderScale;
++    unsigned int index = (configRenderScale > 3) ? 0 : configRenderScale;
++    int percent = (index == 3) ? android_adaptive_percent() : sRenderScalePercents[index];
+     jclass cls = (*env)->GetObjectClass(env, activity);
+     jmethodID mid = (*env)->GetMethodID(env, cls, "setRenderScalePercent", "(I)V");
+     if (mid != NULL) {
+-        (*env)->CallVoidMethod(env, activity, mid, (jint) sRenderScalePercents[index]);
++        (*env)->CallVoidMethod(env, activity, mid, (jint) percent);
+     }
+     if ((*env)->ExceptionCheck(env)) {
+         (*env)->ExceptionClear(env);
+diff --git a/src/pc/android_render_scale.h b/src/pc/android_render_scale.h
+index dbacb51..b09a4ac 100644
+--- a/src/pc/android_render_scale.h
++++ b/src/pc/android_render_scale.h
+@@ -1,7 +1,7 @@
+ #ifndef ANDROID_RENDER_SCALE_H
+ #define ANDROID_RENDER_SCALE_H
+ 
+-// Aplica la opcion "Escala de renderizado" (configRenderScale: 0 = 100%, 1 = 75%, 2 = 60%).
++// Aplica la opcion "Escala de renderizado" (configRenderScale: 0 = 100%, 1 = 75%, 2 = 60%, 3 = Auto: calidad adaptativa).
+ // Solo hace algo en Android; en el resto de plataformas no hace nada.
+ void android_render_scale_apply(void);
+ 
+diff --git a/src/pc/djui/djui_panel_display.c b/src/pc/djui/djui_panel_display.c
+index 57cd2ec..f6adad6 100644
+--- a/src/pc/djui/djui_panel_display.c
++++ b/src/pc/djui/djui_panel_display.c
+@@ -6,6 +6,7 @@
+ #include "pc/utils/misc.h"
+ #include "pc/configfile.h"
+ #include "pc/android_render_scale.h"
++#include "pc/android_adaptive_quality.h"
+ 
+ #define OPTION_ORIGINAL_UNSET ((u32)-1)
+ 
+@@ -22,6 +23,7 @@ static void djui_panel_display_apply(UNUSED struct DjuiBase* caller) {
+ 
+ #ifdef TARGET_ANDROID
+ static void djui_panel_display_render_scale_change(UNUSED struct DjuiBase* caller) {
++    if (configRenderScale == 3) { android_adaptive_reset(); }
+     android_render_scale_apply();
+ }
+ #endif
+@@ -152,7 +154,7 @@ void djui_panel_display_create(struct DjuiBase* caller) {
+         djui_selectionbox_create(body, DLANG(DISPLAY, DRAW_DISTANCE), drawDistanceChoices, ARRAY_COUNT(drawDistanceChoices), &configDrawDistance, NULL);
+ 
+ #ifdef TARGET_ANDROID
+-        char* renderScaleChoices[] = { "100%", "75%", "60%" };
++        char* renderScaleChoices[] = { "100%", "75%", "60%", "Auto" };
+         djui_selectionbox_create(body, DLANG(DISPLAY, RENDER_SCALE), renderScaleChoices, ARRAY_COUNT(renderScaleChoices), &configRenderScale, djui_panel_display_render_scale_change);
+ #endif
+ 
+diff --git a/src/pc/pc_main.c b/src/pc/pc_main.c
+index 5bc7aae..4056bf1 100644
+--- a/src/pc/pc_main.c
++++ b/src/pc/pc_main.c
+@@ -59,6 +59,7 @@
+ #include "pc/android_render_scale.h"
+ #include "pc/mods/mods.h"
+ 
++#include "pc/android_adaptive_quality.h"
+ #include "debug_context.h"
+ #include "menu/intro_geo.h"
+ 
+@@ -325,6 +326,13 @@ void produce_interpolation_frames_and_delay(void) {
+         compute_fps(curTime);
+     }
+ 
++#ifdef TARGET_ANDROID
++    // calidad adaptativa: cuanto se paso este tick de su tiempo (0 si llego a tiempo)
++    if (configRenderScale == 3) {
++        android_adaptive_tick(curTime - (sFrameTimeStart + sFrameTime), sFrameTime);
++    }
++#endif
++
+     // advance frame start time
+     if (curTime > sFrameTimeStart + 2 * sFrameTime) {
+         sFrameTimeStart = curTime;
