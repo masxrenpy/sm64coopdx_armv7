@@ -9,6 +9,7 @@ jobs:
         run: |
           TC=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin
           wget -q https://www.lua.org/ftp/lua-5.3.5.tar.gz
+          echo "CHECKSUM lua: $(sha256sum lua-5.3.5.tar.gz)"
           tar xf lua-5.3.5.tar.gz
           cd lua-5.3.5/src
           make liblua.a \

@@ -44,6 +44,7 @@ jobs:
           mkdir -p $HOME/android-sdk/cmdline-tools
           cd $HOME/android-sdk/cmdline-tools
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O tools.zip
+          echo "CHECKSUM commandlinetools: $(sha256sum tools.zip)"
           unzip -q tools.zip && rm tools.zip
           mv cmdline-tools latest
           export ANDROID_HOME=$HOME/android-sdk
@@ -62,7 +63,7 @@ jobs:
           mkdir -p $HOME/w && cd $HOME/w
 
           # Lua
-          wget -q https://www.lua.org/ftp/lua-5.3.5.tar.gz && tar xf lua-5.3.5.tar.gz
+          wget -q https://www.lua.org/ftp/lua-5.3.5.tar.gz && echo "CHECKSUM lua: $(sha256sum lua-5.3.5.tar.gz)" && tar xf lua-5.3.5.tar.gz
           (cd lua-5.3.5/src && make liblua.a CC="$TC/armv7a-linux-androideabi24-clang" \
             AR="$TC/llvm-ar rcu" RANLIB="$TC/llvm-ranlib" \
             MYCFLAGS="-DLUA_USE_POSIX -O2 -fPIC" MYLIBS="" && \
