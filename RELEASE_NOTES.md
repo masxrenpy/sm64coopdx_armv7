@@ -35,3 +35,9 @@ Updating from beta 2 keeps your settings. If the game shows graphical glitches, 
 
 Verify the download with the `.sha256` file. Tested on a limited set of devices.
 
+
+**Beta 4 — unofficial 32-bit Android build of sm64coopdx 1.5.1**
+
+- **Escala de renderizado** (Opciones → Pantalla): 100% / 75% / 60% / **Auto**. Con valores menores se dibujan menos píxeles, lo que ayuda en escenas limitadas por la GPU, como el agua. **Auto** (calidad adaptativa) baja la escala cuando el juego se atrasa y la sube con cuidado cuando hay margen; cada cambio queda en `game_log.txt`- **Escala de renderizado** (Opciones → Pantalla): 100% / 75% / 60% / **Auto**. Con valores menores se dibujan menos píxeles, lo que ayuda en escenas limitadas por la GPU, como el agua. **Auto** (calidad adaptativa) baja la escala cuando el juego se atrasa y la sube con cuidado cuando hay margen; cada cambio queda en `game_log.txt` como `CALIDAD adaptativa`. Solo baja la resolución, así que no ayuda si el cuello de botella es la CPU.
+- **Tamaño de la interfaz** x0.75 por defecto en Android para que quepan todas las opciones (se cambia en Opciones → Pantalla).
+- **Subida de vértices más rápida:** buffer persistente con vallas de GPU; si falla, vuelve solo al modo clásico (ver `legacy_upload.txt` abajo).
